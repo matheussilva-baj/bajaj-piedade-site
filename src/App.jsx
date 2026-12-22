@@ -4,13 +4,14 @@ import {
   Search, LogIn, LogOut, Plus, Pencil, Trash2, X, ImagePlus,
   ShieldCheck, Bike, KeyRound, Flame, MessageCircle,
   Download, Upload, Eye, EyeOff, RotateCcw, Users, ShoppingCart, Minus,
-  Home
+  Home, ChevronLeft, ChevronRight, Image
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 
 const STORE_SLUG = 'piedade';
 const STORE_NAME = 'Piedade';
 const BUCKET = 'product-photos';
+const BANNER_BUCKET = 'promo-banners';
 
 const money = value =>
   Number(value || 0).toLocaleString('pt-BR', {
@@ -225,6 +226,9 @@ function Catalog({ session }) {
   const [error, setError] = useState('');
   const [cart, setCart] = useState([]);
   const [cartOpen, setCartOpen] = useState(false);
+  const [banners, setBanners] = useState([]);
+  const [bannerIndex, setBannerIndex] = useState(0);
+  const [showFilters, setShowFilters] = useState(true);
 
   function addToCart(product) {
     setCart(items => {
@@ -323,12 +327,29 @@ function Catalog({ session }) {
       setWhatsapp(settings.data.whatsapp_phone);
     }
 
+    const [bannerResult, preferenceResult] = await Promise.all([
+      supabase.from('promo_banners').select('*').eq('store_slug', STORE_SLUG).eq('active', true).order('sort_order', { ascending: true }),
+      supabase.from('catalog_preferences').select('show_filters').eq('store_slug', STORE_SLUG).maybeSingle()
+    ]);
+    if (!bannerResult.error) setBanners(bannerResult.data || []);
+    if (!preferenceResult.error && preferenceResult.data) setShowFilters(preferenceResult.data.show_filters);
+
     setLoading(false);
   }
 
   useEffect(() => {
     load();
   }, []);
+
+  useEffect(() => {
+    if (banners.length < 2) return;
+    const timer = window.setInterval(() => setBannerIndex(i => (i + 1) % banners.length), 5500);
+    return () => window.clearInterval(timer);
+  }, [banners.length]);
+
+  useEffect(() => {
+    if (bannerIndex >= banners.length) setBannerIndex(0);
+  }, [banners.length, bannerIndex]);
 
   const categories = useMemo(
     () => [
@@ -382,7 +403,7 @@ function Catalog({ session }) {
         }}
       />
 
-      <section className="filter-section">
+      {showFilters && <section className="filter-section">
         <div className="filter-inner">
           <div className="filter-top">
 
@@ -449,16 +470,31 @@ function Catalog({ session }) {
             </div>
           </div>
         </div>
-      </section>
+      </section>}
 
       <main className="catalog-main">
 
-        {/* Identificação da unidade mais discreta */}
-        <div className="catalog-intro">
-          <span>NEWVIA · UNIDADE PIEDADE</span>
-          <h1>Catálogo de Peças Bajaj</h1>
-          <p>Encontre peças e acessórios para sua motocicleta.</p>
-        </div>
+        {banners.length > 0 && (
+          <section className="promo-carousel" aria-label="Banners promocionais">
+            <a className="promo-slide" href={banners[bannerIndex]?.link_url || '#'}
+              onClick={e => { if (!banners[bannerIndex]?.link_url) e.preventDefault(); }}
+              target={banners[bannerIndex]?.link_url ? '_blank' : undefined}
+              rel="noreferrer">
+              <img src={banners[bannerIndex]?.image_url} alt={banners[bannerIndex]?.title || 'Promoção NEWVIA Piedade'} />
+              {(banners[bannerIndex]?.title || banners[bannerIndex]?.subtitle) && (
+                <span className="promo-slide-caption">
+                  {banners[bannerIndex]?.title && <strong>{banners[bannerIndex].title}</strong>}
+                  {banners[bannerIndex]?.subtitle && <small>{banners[bannerIndex].subtitle}</small>}
+                </span>
+              )}
+            </a>
+            {banners.length > 1 && <>
+              <button className="promo-arrow prev" aria-label="Banner anterior" onClick={() => setBannerIndex(i => (i - 1 + banners.length) % banners.length)}><ChevronLeft /></button>
+              <button className="promo-arrow next" aria-label="Próximo banner" onClick={() => setBannerIndex(i => (i + 1) % banners.length)}><ChevronRight /></button>
+              <div className="promo-dots">{banners.map((b, i) => <button key={b.id} className={i === bannerIndex ? 'active' : ''} aria-label={`Ir para banner ${i+1}`} onClick={() => setBannerIndex(i)} />)}</div>
+            </>}
+          </section>
+        )}
 
         {error && <p className="error-banner">{error}</p>}
 
@@ -478,7 +514,7 @@ function Catalog({ session }) {
         ) : (
           <div className="empty-state">
             <div>🏍️</div>
-            <h2>Nenhum acessório encontrado</h2>
+            <h2>Nenhum produto encontrado</h2>
             <p>Tente ajustar os filtros ou buscar outro termo.</p>
             <button className="primary-btn" onClick={reset}>
               Mostrar todo o catálogo
@@ -1267,7 +1303,7 @@ function Admin({ session, profile }) {
             onClick={() => setEditing({})}
           >
             <Plus size={18} />
-            Novo acessório
+            Novo produto
           </button>
         </div>
 
@@ -1278,6 +1314,8 @@ function Admin({ session, profile }) {
         )}
 
         <StoreSettings onSave={saveSettings} />
+        <CatalogDisplaySettings />
+        <BannerManager />
 
         <div className="manager-toolbar">
           <h2>Produtos cadastrados ({products.length})</h2>
@@ -1358,7 +1396,7 @@ function Admin({ session, profile }) {
           </div>
         ) : (
           <div className="empty-state">
-            Nenhum produto cadastrado. Clique em “Novo acessório” para começar.
+            Nenhum produto cadastrado. Clique em “Novo produto” para começar.
           </div>
         )}
       </main>
@@ -1376,6 +1414,128 @@ function Admin({ session, profile }) {
       )}
     </>
   );
+}
+
+/* =========================================================
+   PREFERÊNCIAS DE EXIBIÇÃO DO CATÁLOGO
+   ========================================================= */
+function CatalogDisplaySettings() {
+  const [showFilters, setShowFilters] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    supabase.from('catalog_preferences').select('show_filters').eq('store_slug', STORE_SLUG).maybeSingle()
+      .then(({ data }) => { if (data) setShowFilters(data.show_filters); });
+  }, []);
+  async function save(value) {
+    setShowFilters(value); setBusy(true); setNotice('');
+    const { error } = await supabase.from('catalog_preferences').upsert(
+      { store_slug: STORE_SLUG, show_filters: value, updated_at: new Date().toISOString() },
+      { onConflict: 'store_slug' }
+    );
+    setBusy(false); setNotice(error ? `Erro ao salvar: ${error.message}` : 'Exibição do catálogo atualizada.');
+  }
+  return <section className="settings-panel catalog-display-panel">
+    <div><h2>Exibição do catálogo</h2><p>Controle se as categorias, busca e filtros aparecem para os visitantes.</p></div>
+    <label className="display-toggle"><input type="checkbox" checked={showFilters} disabled={busy} onChange={e => save(e.target.checked)} /> Mostrar categorias e filtros no catálogo</label>
+    {notice && <small className={notice.startsWith('Erro') ? 'error-text' : 'success-text'}>{notice}</small>}
+  </section>;
+}
+
+/* =========================================================
+   GERENCIAMENTO DE BANNERS PROMOCIONAIS
+   ========================================================= */
+function BannerManager() {
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  async function load() {
+    setLoading(true);
+    const { data, error } = await supabase.from('promo_banners').select('*').eq('store_slug', STORE_SLUG).order('sort_order', { ascending: true });
+    if (error) setError(error.message); else { setItems(data || []); setError(''); }
+    setLoading(false);
+  }
+  useEffect(() => { load(); }, []);
+  async function remove(item) {
+    if (!window.confirm(`Excluir o banner "${item.title || 'sem título'}"?`)) return;
+    setBusy(true);
+    if (item.storage_path) await supabase.storage.from(BANNER_BUCKET).remove([item.storage_path]);
+    const { error } = await supabase.from('promo_banners').delete().eq('id', item.id);
+    setBusy(false);
+    if (error) setError(error.message); else { setNotice('Banner excluído.'); load(); }
+  }
+  async function move(item, direction) {
+    const index = items.findIndex(x => x.id === item.id), other = items[index + direction];
+    if (!other) return;
+    setBusy(true);
+    const a = await supabase.from('promo_banners').update({ sort_order: other.sort_order }).eq('id', item.id);
+    const b = await supabase.from('promo_banners').update({ sort_order: item.sort_order }).eq('id', other.id);
+    setBusy(false);
+    if (a.error || b.error) setError(a.error?.message || b.error?.message); else load();
+  }
+  return <section className="banner-manager">
+    <div className="banner-manager-heading"><div><h2>Banners promocionais</h2><p>Envie artes para o carrossel que aparece no início do catálogo.</p></div>
+      <button className="primary-btn" onClick={() => setEditing({ sort_order: items.length * 10 })}><Image size={17}/> Adicionar banner</button>
+    </div>
+    {notice && <p className="notice">{notice}</p>}{error && <p className="error">{error}</p>}
+    {loading ? <p className="muted">Carregando banners...</p> : items.length ? <div className="banner-admin-list">
+      {items.map((item, index) => <article className="banner-admin-row" key={item.id}>
+        <img src={item.image_url} alt={item.title || 'Banner promocional'} />
+        <div className="banner-admin-info"><b>{item.title || 'Banner sem título'}</b><small>{item.active ? 'Publicado' : 'Oculto'}{item.link_url ? ' · Com link' : ''}</small></div>
+        <button className="icon-btn" title="Mover para cima" disabled={busy || index === 0} onClick={() => move(item, -1)}>↑</button>
+        <button className="icon-btn" title="Mover para baixo" disabled={busy || index === items.length - 1} onClick={() => move(item, 1)}>↓</button>
+        <button className="icon-btn" title={item.active ? 'Ocultar' : 'Publicar'} disabled={busy} onClick={async () => { const { error } = await supabase.from('promo_banners').update({ active: !item.active }).eq('id', item.id); if (error) setError(error.message); else load(); }}><Eye size={16}/></button>
+        <button className="icon-btn" title="Editar" disabled={busy} onClick={() => setEditing(item)}><Pencil size={16}/></button>
+        <button className="icon-btn danger" title="Excluir" disabled={busy} onClick={() => remove(item)}><Trash2 size={16}/></button>
+      </article>)}
+    </div> : <div className="empty-state">Nenhum banner cadastrado. Adicione a primeira arte promocional.</div>}
+    {editing !== null && <BannerEditor banner={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); setNotice('Banner salvo com sucesso.'); load(); }} />}
+  </section>;
+}
+
+function BannerEditor({ banner, onClose, onSaved }) {
+  const [title, setTitle] = useState(banner.title || '');
+  const [subtitle, setSubtitle] = useState(banner.subtitle || '');
+  const [linkUrl, setLinkUrl] = useState(banner.link_url || '');
+  const [active, setActive] = useState(banner.active ?? true);
+  const [file, setFile] = useState(null);
+  const [preview, setPreview] = useState(banner.image_url || '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(e) {
+    e.preventDefault(); setBusy(true); setError('');
+    let imageUrl = banner.image_url || '', storagePath = banner.storage_path || null;
+    if (file) {
+      const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+      const path = `${STORE_SLUG}/${crypto.randomUUID()}.${ext}`;
+      const upload = await supabase.storage.from(BANNER_BUCKET).upload(path, file, { upsert: false, contentType: file.type || 'image/jpeg' });
+      if (upload.error) { setError(upload.error.message); setBusy(false); return; }
+      imageUrl = supabase.storage.from(BANNER_BUCKET).getPublicUrl(path).data.publicUrl;
+      if (storagePath) await supabase.storage.from(BANNER_BUCKET).remove([storagePath]);
+      storagePath = path;
+    }
+    if (!imageUrl) { setError('Selecione uma arte para o banner.'); setBusy(false); return; }
+    const payload = { store_slug: STORE_SLUG, title, subtitle, link_url: linkUrl.trim() || null, image_url: imageUrl, storage_path: storagePath, active, sort_order: banner.sort_order ?? 999 };
+    const result = banner.id ? await supabase.from('promo_banners').update(payload).eq('id', banner.id) : await supabase.from('promo_banners').insert(payload);
+    setBusy(false);
+    if (result.error) { setError(result.error.message); return; }
+    onSaved();
+  }
+  return <div className="modal-backdrop" onClick={onClose}><form className="editor-modal banner-editor" onSubmit={submit} onClick={e => e.stopPropagation()}>
+    <div className="editor-head"><div><h2>{banner.id ? 'Editar banner' : 'Novo banner promocional'}</h2><p>Prefira uma arte horizontal, com boa leitura no celular.</p></div><button type="button" className="icon-btn" onClick={onClose}><X/></button></div>
+    <div className="editor-body">
+      <label className="wide">Arte promocional *<div className="upload-area"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={e => { const f=e.target.files?.[0]; if(f){setFile(f);setPreview(URL.createObjectURL(f));} }} />{preview && <img className="banner-preview" src={preview} alt="Prévia do banner"/>}<small>JPG, PNG ou WEBP. Recomendado: imagem horizontal 16:5.</small></div></label>
+      <label>Título<input value={title} onChange={e => setTitle(e.target.value)} placeholder="Ex.: Semana de ofertas"/></label>
+      <label>Texto complementar<input value={subtitle} onChange={e => setSubtitle(e.target.value)} placeholder="Ex.: Confira os acessórios em promoção"/></label>
+      <label className="wide">Link ao clicar (opcional)<input value={linkUrl} onChange={e => setLinkUrl(e.target.value)} placeholder="https://..."/></label>
+      <label className="check-label wide"><input type="checkbox" checked={active} onChange={e => setActive(e.target.checked)}/> Publicar banner</label>
+    </div>
+    {error && <p className="error">{error}</p>}
+    <div className="editor-actions"><button type="button" className="secondary-btn" onClick={onClose}>Cancelar</button><button className="primary-btn" disabled={busy}>{busy ? 'Salvando...' : 'Salvar banner'}</button></div>
+  </form></div>;
 }
 
 /* =========================================================
@@ -1895,7 +2055,7 @@ function ProductEditor({ product, onClose, onSaved }) {
         <div className="editor-head">
           <div>
             <h2>
-              {product.id ? 'Editar acessório' : 'Novo acessório'}
+              {product.id ? 'Editar produto' : 'Novo produto'}
             </h2>
             <p>
               Preencha as informações que aparecerão no catálogo.
@@ -1913,7 +2073,7 @@ function ProductEditor({ product, onClose, onSaved }) {
 
         <div className="editor-body">
           <label className="wide">
-            Nome do acessório *
+            Nome do produto *
             <input
               required
               value={form.name}
@@ -1929,6 +2089,7 @@ function ProductEditor({ product, onClose, onSaved }) {
               onChange={e => field('category', e.target.value)}
             >
               {[
+                'Peças',
                 'Capacetes',
                 'Jaquetas',
                 'Luvas',
